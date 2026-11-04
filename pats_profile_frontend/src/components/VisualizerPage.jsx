@@ -10,28 +10,38 @@ export default function VisualizerPage() {
 
   const [track, setTrack] = useState(null)
   const [mood, setMood] = useState(null)
+  const [imageUrl, setImageUrl] = useState(null)
+  const [imageLoaded, setImageLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadingMsg, setLoadingMsg] = useState('Analyzing mood...')
   const [error, setError] = useState(null)
 
   useEffect(() => {
     const apiUrl = import.meta.env.VITE_API_URL
-    Promise.all([
-      fetch(`${apiUrl}/api/v1/tracks`).then(r => r.json()),
-      fetch(`${apiUrl}/api/v1/tracks/${id}/mood`).then(r => {
-        if (!r.ok) throw new Error('Mood analysis failed')
-        return r.json()
-      })
-    ])
-      .then(([tracks, moodData]) => {
+
+    // Fetch track list first (fast), then mood+image (slow on first run)
+    fetch(`${apiUrl}/api/v1/tracks`)
+      .then(r => r.json())
+      .then(tracks => {
         const found = tracks.find(t => String(t.id) === String(id))
         if (!found) throw new Error('Track not found')
         setTrack(found)
-        setMood(moodData)
+        setLoadingMsg('Painting your soundscape...')
+        return fetch(`${apiUrl}/api/v1/tracks/${id}/mood`)
       })
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false))
+      .then(r => r.json())
+      .then(data => {
+        setMood(data)
+        setImageUrl(data.image_url || null)
+        setLoading(false)
+      })
+      .catch(err => {
+        setError(err.message)
+        setLoading(false)
+      })
   }, [id])
 
+  // Canvas animation
   useEffect(() => {
     if (!mood || !canvasRef.current) return
 
@@ -55,7 +65,7 @@ export default function VisualizerPage() {
       vy: (Math.random() - 0.5) * energy * 0.7,
       size: Math.random() * 2.2 + 0.6,
       color: palette[Math.floor(Math.random() * palette.length)],
-      alpha: Math.random() * 0.45 + 0.15,
+      alpha: Math.random() * 0.6 + 0.2,
     }))
 
     const NUM_BARS = 64
@@ -70,12 +80,10 @@ export default function VisualizerPage() {
       const cx = w / 2
       const cy = h / 2
 
-      // Simulated audio levels via layered oscillators
       const bass = (Math.sin(t * 1.1) * 0.5 + 0.5) * energy
-      const mid = (Math.sin(t * 2.9 + 1.2) * 0.5 + 0.5) * energy
 
-      // Trail fade
-      ctx.fillStyle = 'rgba(3, 3, 12, 0.14)'
+      // Trail fade — with mix-blend-mode:screen, dark pixels are transparent
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.18)'
       ctx.fillRect(0, 0, w, h)
 
       ctx.shadowBlur = 0
@@ -115,17 +123,16 @@ export default function VisualizerPage() {
         ) * energy
 
         const barLen = barAmt * maxBar
-        const colorIdx = Math.floor((i / NUM_BARS) * palette.length) % palette.length
-        const color = palette[colorIdx]
+        const color = palette[Math.floor((i / NUM_BARS) * palette.length) % palette.length]
 
         ctx.beginPath()
         ctx.moveTo(cx + Math.cos(angle) * baseR, cy + Math.sin(angle) * baseR)
         ctx.lineTo(cx + Math.cos(angle) * (baseR + barLen), cy + Math.sin(angle) * (baseR + barLen))
         ctx.strokeStyle = color
         ctx.lineWidth = 2
-        ctx.globalAlpha = 0.8
+        ctx.globalAlpha = 0.9
         ctx.shadowColor = color
-        ctx.shadowBlur = 7
+        ctx.shadowBlur = 10
         ctx.stroke()
       }
 
@@ -134,19 +141,18 @@ export default function VisualizerPage() {
       // Center orb
       const orbR = baseR * (0.85 + bass * 0.28)
       const orbGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, orbR)
-      orbGrad.addColorStop(0, palette[0] + '55')
+      orbGrad.addColorStop(0, palette[0] + '66')
       orbGrad.addColorStop(0.5, palette[0] + '22')
       orbGrad.addColorStop(1, 'transparent')
       ctx.beginPath()
       ctx.arc(cx, cy, orbR, 0, Math.PI * 2)
       ctx.fillStyle = orbGrad
-      ctx.globalAlpha = 0.85
+      ctx.globalAlpha = 0.9
       ctx.fill()
 
-      // Inner bright core
       const coreR = orbR * 0.09 * (1 + bass * 0.8)
       const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR)
-      coreGrad.addColorStop(0, '#ffffff99')
+      coreGrad.addColorStop(0, '#ffffffbb')
       coreGrad.addColorStop(1, 'transparent')
       ctx.beginPath()
       ctx.arc(cx, cy, coreR, 0, Math.PI * 2)
@@ -166,11 +172,19 @@ export default function VisualizerPage() {
     }
   }, [mood])
 
+  const primaryColor = mood?.palette?.[0] || '#6366f1'
+
   if (loading) {
     return (
-      <div style={{ background: '#03030c', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px' }}>
-        <div style={{ width: 40, height: 40, border: '2px solid #6366f144', borderTop: '2px solid #6366f1', borderRadius: '50%', animation: 'spin 1s linear infinite' }} />
-        <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: 13 }}>Analyzing mood...</p>
+      <div style={{ background: '#03030c', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16 }}>
+        <div style={{
+          width: 56, height: 56, borderRadius: '50%',
+          border: `2px solid ${primaryColor}33`,
+          borderTop: `2px solid ${primaryColor}`,
+          animation: 'spin 1s linear infinite'
+        }} />
+        <p style={{ color: 'rgba(255,255,255,0.45)', fontSize: 13, letterSpacing: '0.05em' }}>{loadingMsg}</p>
+        {track && <p style={{ color: 'rgba(255,255,255,0.2)', fontSize: 11 }}>{track.title}</p>}
         <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
       </div>
     )
@@ -178,7 +192,7 @@ export default function VisualizerPage() {
 
   if (error) {
     return (
-      <div style={{ background: '#03030c', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px' }}>
+      <div style={{ background: '#03030c', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
         <p style={{ color: 'rgba(255,100,100,0.8)', fontSize: 14 }}>{error}</p>
         <button onClick={() => navigate('/', { state: { tab: 'music' } })} style={{ color: 'rgba(255,255,255,0.4)', fontSize: 13, background: 'none', border: 'none', cursor: 'pointer' }}>
           ← Back to music
@@ -187,23 +201,42 @@ export default function VisualizerPage() {
     )
   }
 
-  const primaryColor = mood?.palette?.[0] || '#6366f1'
-
   return (
     <div style={{ background: '#03030c', minHeight: '100vh', overflow: 'hidden', position: 'relative' }}>
-      <canvas ref={canvasRef} style={{ position: 'fixed', inset: 0, width: '100%', height: '100%', zIndex: 0 }} />
+
+      {/* AI-generated background image */}
+      {imageUrl && (
+        <img
+          src={imageUrl}
+          alt=""
+          onLoad={() => setImageLoaded(true)}
+          style={{
+            position: 'fixed', inset: 0,
+            width: '100%', height: '100%',
+            objectFit: 'cover',
+            opacity: imageLoaded ? 0.55 : 0,
+            transition: 'opacity 1.8s ease',
+            zIndex: 0,
+          }}
+        />
+      )}
+
+      {/* Canvas — mix-blend-mode:screen makes black transparent, colors glow over image */}
+      <canvas
+        ref={canvasRef}
+        style={{ position: 'fixed', inset: 0, width: '100%', height: '100%', zIndex: 1, mixBlendMode: 'screen' }}
+      />
 
       {/* Top bar */}
       <div style={{ position: 'fixed', top: 0, left: 0, right: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', zIndex: 10 }}>
         <button
           onClick={() => navigate('/', { state: { tab: 'music' } })}
-          style={{ color: 'rgba(255,255,255,0.6)', background: 'rgba(255,255,255,0.08)', backdropFilter: 'blur(8px)', border: 'none', borderRadius: 8, padding: '6px 14px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit' }}
+          style={{ color: 'rgba(255,255,255,0.65)', background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '6px 14px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit' }}
         >
           ← Back
         </button>
-
         {mood?.theme && (
-          <div style={{ color: primaryColor, background: `${primaryColor}1a`, border: `1px solid ${primaryColor}44`, backdropFilter: 'blur(8px)', borderRadius: 20, padding: '5px 14px', fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+          <div style={{ color: primaryColor, background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(8px)', border: `1px solid ${primaryColor}55`, borderRadius: 20, padding: '5px 14px', fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase' }}>
             {mood.theme}
           </div>
         )}
@@ -212,13 +245,13 @@ export default function VisualizerPage() {
       {/* Track info */}
       {track && (
         <div style={{ position: 'fixed', top: 60, left: 0, right: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', zIndex: 10, pointerEvents: 'none' }}>
-          <h1 style={{ color: 'rgba(255,255,255,0.9)', fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em', margin: 0 }}>{track.title}</h1>
-          {track.artist && <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: 13, margin: '4px 0 0' }}>{track.artist}</p>}
+          <h1 style={{ color: 'rgba(255,255,255,0.92)', fontSize: 22, fontWeight: 700, letterSpacing: '-0.02em', margin: 0, textShadow: '0 2px 12px rgba(0,0,0,0.8)' }}>{track.title}</h1>
+          {track.artist && <p style={{ color: 'rgba(255,255,255,0.45)', fontSize: 13, margin: '4px 0 0', textShadow: '0 1px 6px rgba(0,0,0,0.8)' }}>{track.artist}</p>}
         </div>
       )}
 
       {/* Bottom overlay */}
-      <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '24px 20px 32px', zIndex: 10, background: 'linear-gradient(to top, rgba(3,3,12,0.95) 0%, transparent 100%)' }}>
+      <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '24px 20px 32px', zIndex: 10, background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, transparent 100%)' }}>
         {mood?.description && (
           <p style={{ color: 'rgba(255,255,255,0.3)', fontSize: 12, textAlign: 'center', maxWidth: 440, fontStyle: 'italic', margin: 0 }}>
             {mood.description}
