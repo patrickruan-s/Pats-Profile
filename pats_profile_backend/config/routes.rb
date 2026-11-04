@@ -8,7 +8,11 @@ Rails.application.routes.draw do
   namespace :api do
     namespace :v1 do
       resources :artworks, only: [ :index ]
-      resources :tracks, only: [ :index ]
+      resources :tracks, only: [ :index ] do
+        member do
+          get :mood
+        end
+      end
       post "chat", to: "chat#create"
       get "chat/history", to: "chat#history"
     end

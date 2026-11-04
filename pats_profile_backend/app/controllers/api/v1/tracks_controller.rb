@@ -12,6 +12,23 @@ module Api
           }
         }
       end
+
+      def mood
+        track = Track.find(params[:id])
+
+        if track.mood_data.blank?
+          mood = MoodAnalyzer.analyze(track.title, track.artist)
+          track.update!(mood_data: mood.to_json)
+        else
+          mood = JSON.parse(track.mood_data)
+        end
+
+        render json: mood
+      rescue ActiveRecord::RecordNotFound
+        render json: { error: "Track not found" }, status: :not_found
+      rescue StandardError
+        render json: { error: "Failed to analyze mood" }, status: :unprocessable_entity
+      end
     end
   end
 end

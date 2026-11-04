@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 
 export default function MusicPlayer() {
   const [tracks, setTracks] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const audioRefs = useRef({})
+  const navigate = useNavigate()
 
   useEffect(() => {
     fetch(`${import.meta.env.VITE_API_URL}/api/v1/tracks`)
@@ -45,10 +47,30 @@ export default function MusicPlayer() {
           key={track.id}
           className="flex flex-col gap-3 p-5 rounded-xl border border-gray-200 bg-gray-50 hover:border-gray-300 transition-colors"
         >
-          <div>
-            <p className="font-semibold text-gray-900">{track.title}</p>
-            {track.artist && (
-              <p className="text-sm text-gray-500">{track.artist}</p>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="font-semibold text-gray-900">{track.title}</p>
+              {track.artist && (
+                <p className="text-sm text-gray-500">{track.artist}</p>
+              )}
+            </div>
+            {track.audio_url && (
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={track.audio_url}
+                  download
+                  className="text-xs text-gray-400 hover:text-gray-600 transition-colors"
+                >
+                  Download
+                </a>
+                <span className="text-gray-200">|</span>
+                <button
+                  onClick={() => navigate(`/visualize/${track.id}`)}
+                  className="text-xs text-indigo-500 hover:text-indigo-700 font-medium transition-colors"
+                >
+                  Visualize
+                </button>
+              </div>
             )}
           </div>
           {track.audio_url ? (
