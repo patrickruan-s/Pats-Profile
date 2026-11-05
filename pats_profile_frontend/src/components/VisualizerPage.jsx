@@ -1,6 +1,40 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 
+const MOOD_POLL_INTERVAL_MS = 5000
+const MOOD_POLL_MAX_ATTEMPTS = 120
+const API_URL = import.meta.env.VITE_API_URL
+
+const fetchMood = id => fetch(`${API_URL}/api/v1/tracks/${id}/mood`).then(r => r.json())
+
+const moodSignature = mood =>
+  JSON.stringify([mood?.energy, mood?.valence, mood?.palette, mood?.theme, mood?.description])
+
+const IMAGE_STATUS_MESSAGES = {
+  generating: "Creating an image from the song's lyrics...",
+  downloading: 'Loading image...',
+  unavailable: "The lyric image isn't ready yet. Please check back later.",
+  refreshFailed: "Couldn't start a new image. Please try again.",
+}
+
+function ImageStatus({ status, color }) {
+  return (
+    <div
+      role="status"
+      style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'rgba(255,255,255,0.75)', background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 20, padding: '6px 14px', fontSize: 12 }}
+    >
+      {(status === 'generating' || status === 'downloading') && (
+        <span
+          aria-hidden="true"
+          style={{ width: 14, height: 14, flexShrink: 0, borderRadius: '50%', border: `2px solid ${color}33`, borderTop: `2px solid ${color}`, animation: 'spin 1s linear infinite' }}
+        />
+      )}
+      {IMAGE_STATUS_MESSAGES[status]}
+      <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
+    </div>
+  )
+}
+
 export default function VisualizerPage() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -11,35 +45,105 @@ export default function VisualizerPage() {
   const [track, setTrack] = useState(null)
   const [mood, setMood] = useState(null)
   const [imageUrl, setImageUrl] = useState(null)
-  const [imageLoaded, setImageLoaded] = useState(false)
+  const [loadedImageUrl, setLoadedImageUrl] = useState(null)
+  const [imagePending, setImagePending] = useState(false)
+  const [imageUnavailable, setImageUnavailable] = useState(false)
+  const [refreshRequesting, setRefreshRequesting] = useState(false)
+  const [refreshFailed, setRefreshFailed] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadingMsg, setLoadingMsg] = useState('Analyzing mood...')
   const [error, setError] = useState(null)
 
   useEffect(() => {
-    const apiUrl = import.meta.env.VITE_API_URL
+    let cancelled = false
 
-    // Fetch track list first (fast), then mood+image (slow on first run)
-    fetch(`${apiUrl}/api/v1/tracks`)
+    // Fetch track list first, then the mood
+    fetch(`${API_URL}/api/v1/tracks`)
       .then(r => r.json())
       .then(tracks => {
         const found = tracks.find(t => String(t.id) === String(id))
         if (!found) throw new Error('Track not found')
+        if (cancelled) return null
         setTrack(found)
         setLoadingMsg('Painting your soundscape...')
-        return fetch(`${apiUrl}/api/v1/tracks/${id}/mood`)
+        return fetchMood(id)
       })
-      .then(r => r.json())
       .then(data => {
+        if (cancelled || !data) return
         setMood(data)
         setImageUrl(data.image_url || null)
         setLoading(false)
+        setImagePending(Boolean(data.pending))
       })
       .catch(err => {
+        if (cancelled) return
         setError(err.message)
         setLoading(false)
       })
+
+    return () => {
+      cancelled = true
+    }
   }, [id])
+
+  // While a background job runs, responses are only placeholders. Apply just the
+  // finished result, and keep the old mood object if it's unchanged, because a
+  // new one restarts the animation.
+  useEffect(() => {
+    if (!imagePending) return
+
+    let cancelled = false
+    let pollTimer
+
+    const poll = (attempt = 1) => {
+      pollTimer = setTimeout(() => {
+        fetchMood(id)
+          .then(data => {
+            if (cancelled) return
+            if (!data.pending) {
+              setMood(current => (moodSignature(current) === moodSignature(data) ? current : data))
+              setImageUrl(data.image_url || null)
+              setImageUnavailable(false)
+              setImagePending(false)
+            } else if (attempt < MOOD_POLL_MAX_ATTEMPTS) {
+              poll(attempt + 1)
+            } else {
+              setImageUnavailable(true)
+              setImagePending(false)
+            }
+          })
+          .catch(() => {
+            if (cancelled) return
+            if (attempt < MOOD_POLL_MAX_ATTEMPTS) {
+              poll(attempt + 1)
+            } else {
+              setImageUnavailable(true)
+              setImagePending(false)
+            }
+          })
+      }, MOOD_POLL_INTERVAL_MS)
+    }
+    poll()
+
+    return () => {
+      cancelled = true
+      clearTimeout(pollTimer)
+    }
+  }, [id, imagePending])
+
+  const refreshImage = () => {
+    setRefreshRequesting(true)
+    setRefreshFailed(false)
+    setImageUnavailable(false)
+
+    fetch(`${API_URL}/api/v1/tracks/${id}/refresh_image`, { method: 'POST' })
+      .then(r => {
+        if (!r.ok) throw new Error('Refresh failed')
+        setImagePending(true)
+      })
+      .catch(() => setRefreshFailed(true))
+      .finally(() => setRefreshRequesting(false))
+  }
 
   // Canvas animation
   useEffect(() => {
@@ -173,6 +277,13 @@ export default function VisualizerPage() {
   }, [mood])
 
   const primaryColor = mood?.palette?.[0] || '#6366f1'
+  const imageLoaded = Boolean(imageUrl) && loadedImageUrl === imageUrl
+
+  let imageStatus = null
+  if (imagePending || refreshRequesting) imageStatus = 'generating'
+  else if (refreshFailed) imageStatus = 'refreshFailed'
+  else if (imageUnavailable) imageStatus = 'unavailable'
+  else if (imageUrl && !imageLoaded) imageStatus = 'downloading'
 
   if (loading) {
     return (
@@ -209,7 +320,8 @@ export default function VisualizerPage() {
         <img
           src={imageUrl}
           alt=""
-          onLoad={() => setImageLoaded(true)}
+          onLoad={() => setLoadedImageUrl(imageUrl)}
+          onError={() => setImageUnavailable(true)}
           style={{
             position: 'fixed', inset: 0,
             width: '100%', height: '100%',
@@ -235,11 +347,20 @@ export default function VisualizerPage() {
         >
           ← Back
         </button>
-        {mood?.theme && (
-          <div style={{ color: primaryColor, background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(8px)', border: `1px solid ${primaryColor}55`, borderRadius: 20, padding: '5px 14px', fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase' }}>
-            {mood.theme}
-          </div>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {mood?.theme && (
+            <div style={{ color: primaryColor, background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(8px)', border: `1px solid ${primaryColor}55`, borderRadius: 20, padding: '5px 14px', fontSize: 11, fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+              {mood.theme}
+            </div>
+          )}
+          <button
+            onClick={refreshImage}
+            disabled={imageStatus === 'generating'}
+            style={{ color: 'rgba(255,255,255,0.65)', background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, padding: '6px 14px', fontSize: 13, whiteSpace: 'nowrap', fontFamily: 'inherit', cursor: imageStatus === 'generating' ? 'not-allowed' : 'pointer', opacity: imageStatus === 'generating' ? 0.45 : 1 }}
+          >
+            ↻ Refresh image
+          </button>
+        </div>
       </div>
 
       {/* Track info */}
@@ -252,6 +373,7 @@ export default function VisualizerPage() {
 
       {/* Bottom overlay */}
       <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '24px 20px 32px', zIndex: 10, background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, transparent 100%)' }}>
+        {imageStatus && <ImageStatus status={imageStatus} color={primaryColor} />}
         {mood?.description && (
           <p style={{ color: 'rgba(255,255,255,0.3)', fontSize: 12, textAlign: 'center', maxWidth: 440, fontStyle: 'italic', margin: 0 }}>
             {mood.description}

@@ -11,6 +11,7 @@ Rails.application.routes.draw do
       resources :tracks, only: [ :index ] do
         member do
           get :mood
+          post :refresh_image
         end
       end
       post "chat", to: "chat#create"

@@ -1,6 +1,10 @@
 module Api
   module V1
     class TracksController < ApplicationController
+      rescue_from ActiveRecord::RecordNotFound do
+        render json: { error: "Track not found" }, status: :not_found
+      end
+
       def index
         tracks = Track.with_attached_audio.all
         render json: tracks.map { |track|
@@ -15,31 +19,16 @@ module Api
 
       def mood
         track = Track.find(params[:id])
-
-        if track.mood_data.blank?
-          mood = MoodAnalyzer.analyze(track.title, track.artist)
-          track.update!(mood_data: mood.to_json)
-        else
-          mood = JSON.parse(track.mood_data)
-        end
-
-        unless track.visualization_image.attached?
-          image_data = ImageGenerator.generate(mood)
-          track.visualization_image.attach(
-            io: StringIO.new(image_data),
-            filename: "visualization_#{track.id}.png",
-            content_type: "image/png"
-          )
-        end
-
+        pending = track.visualization_pending?
+        track.enqueue_visualization_job if pending
+        mood = track.mood_data.present? ? JSON.parse(track.mood_data) : MoodAnalyzer::DEFAULT_MOOD
         image_url = track.visualization_image.attached? ? url_for(track.visualization_image) : nil
-        render json: mood.merge("image_url" => image_url)
-      rescue ActiveRecord::RecordNotFound
-        render json: { error: "Track not found" }, status: :not_found
-      rescue StandardError => e
-        Rails.logger.error "Mood/image generation failed: #{e.message}"
-        mood_data = track.mood_data.present? ? JSON.parse(track.mood_data) : {}
-        render json: mood_data.merge("image_url" => nil, "error" => e.message)
+        render json: mood.merge("image_url" => image_url, "pending" => pending)
+      end
+
+      def refresh_image
+        Track.find(params[:id]).enqueue_image_refresh
+        head :accepted
       end
     end
   end
